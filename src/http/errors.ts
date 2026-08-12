@@ -47,9 +47,11 @@ export function sendError(reply: FastifyReply, err: unknown): FastifyReply {
   }
   const message = (err as Error)?.message ?? 'Error interno';
   if ((err as { code?: string }).code === '23505') {
-    // Hay dos índices únicos que pueden saltar aquí y significan cosas distintas.
-    // Sin discriminar, una carrera de idempotencia se reportaría como un choque
-    // de correlativo, que es falso y despista al integrador.
+    // Hay varios índices únicos que pueden saltar aquí y significan cosas
+    // distintas: el de idempotencia, el de serie+correlativo, el de RUC de
+    // empresa y el de nombre de resumen. Asumir que cualquier 23505 es un
+    // choque de correlativo es falso y despista al integrador —un RUC duplicado
+    // se reportaría como "serie y correlativo ya registrados".
     if ((err as { constraint?: string }).constraint === 'uq_documents_idempotency') {
       return reply.code(409).send({
         code: 409,
@@ -57,8 +59,9 @@ export function sendError(reply: FastifyReply, err: unknown): FastifyReply {
         retryable: true,
       });
     }
-    // Violación de unicidad de (tenant, tipo, serie, correlativo).
-    return reply.code(409).send({ code: 409, message: 'El comprobante ya fue registrado con esa serie y correlativo' });
+    // Mensaje genérico para el resto: el cliente sabe que hubo colisión de
+    // unicidad, pero no se le afirma una causa que quizás no sea la real.
+    return reply.code(409).send({ code: 409, message: 'El registro ya existe' });
   }
   if (err instanceof InvalidTenantInputError) {
     // Datos/certificado de empresa inválidos: falla del cliente (400), no del
