@@ -143,3 +143,12 @@ ALTER TABLE electronic_documents
 CREATE UNIQUE INDEX IF NOT EXISTS uq_documents_idempotency
     ON electronic_documents (tenant_id, idempotency_key)
     WHERE idempotency_key IS NOT NULL;
+
+-- La misma protección para resúmenes (RC) y comunicaciones de baja (RA): un
+-- reintento recupera el ticket anterior en vez de enviar otro documento.
+ALTER TABLE summary_documents
+    ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(64);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_summary_idempotency
+    ON summary_documents (tenant_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;

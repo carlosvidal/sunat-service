@@ -11,8 +11,36 @@ import { tenantCtx } from '../auth.ts';
 import { sendError } from '../errors.ts';
 import { jsonSchema, respuesta } from '../openapi.ts';
 import { EJEMPLO_BAJA, EJEMPLO_RESUMEN } from '../examples.ts';
+import { buscarResumenPorIdempotencyKey, type SummaryRow } from '../../repositories/documents.ts';
 
 type Kind = 'summary' | 'voided';
+
+const IDEMPOTENCY_KEY_MAX = 64;
+
+/** Estados en los que el documento todavía no tiene un resultado que repetir. */
+const ESTADOS_EN_VUELO = new Set(['PENDIENTE']);
+
+/**
+ * La respuesta de un RA/RC que ya se envió: lo que un reintento necesita es el
+ * `ticket` y el estado, no el XML otra vez.
+ */
+function respuestaReplayResumen(row: SummaryRow): Record<string, unknown> {
+  return {
+    summaryId: row.id,
+    fileName: row.nombre_archivo,
+    hash: row.digest_value,
+    state: row.sunat_state,
+    sunatResponse: row.ticket
+      ? { success: row.sunat_state !== 'RECHAZADO' && row.sunat_state !== 'EXCEPCION', ticket: row.ticket }
+      : {
+          success: false,
+          error: {
+            code: row.sunat_code ?? '0',
+            message: row.sunat_description ?? 'El envío anterior no completó',
+          },
+        },
+  };
+}
 
 /**
  * Rutas de Resumen Diario de Boletas (`/summary/*`) y Comunicación de Baja
@@ -37,22 +65,59 @@ export function summaryRoutes(kind: Kind) {
         summary: `Enviar ${nombre}`,
         description:
           'SUNAT procesa este documento de forma asíncrona: la respuesta trae un `ticket` ' +
-          'que debe consultarse en `/status`. El resultado tarda entre segundos y minutos.',
+          'que debe consultarse en `/status`. El resultado tarda entre segundos y minutos.\n\n' +
+          'Envíe la cabecera `Idempotency-Key` para que un reintento por red inestable no envíe ' +
+          'otro documento igual: la segunda llamada devuelve el ticket de la primera con la ' +
+          'cabecera `Idempotent-Replay: true`.',
         security: seguridad,
+        headers: {
+          type: 'object',
+          properties: {
+            'idempotency-key': {
+              type: 'string',
+              maxLength: IDEMPOTENCY_KEY_MAX,
+              description:
+                'Clave única generada por el cliente (típicamente un UUID). Única por empresa. ' +
+                'Opcional: si se omite, no hay protección contra duplicados.',
+            },
+          },
+        },
         body: cuerpo,
         response: {
           200: respuesta('Documento enviado. Devuelve el `ticket` de SUNAT.'),
           400: respuesta('Payload inválido.'),
+          409: respuesta('Hay un envío en curso con esa clave de idempotencia.'),
           422: respuesta('SUNAT rechazó el documento.'),
         },
       },
     }, async (req, reply) => {
       try {
         const { tenant, secrets } = tenantCtx(req);
+        const cabecera = req.headers['idempotency-key'];
+        const idempotencyKey = typeof cabecera === 'string' && cabecera.length > 0
+          ? cabecera.slice(0, IDEMPOTENCY_KEY_MAX)
+          : undefined;
+
+        if (idempotencyKey) {
+          const previo = await buscarResumenPorIdempotencyKey(tenant.tenant_id, idempotencyKey);
+          if (previo && ESTADOS_EN_VUELO.has(previo.sunat_state)) {
+            return reply.code(409).send({
+              code: 409,
+              message: 'Hay un envío en curso con esa clave de idempotencia',
+              summaryId: previo.id,
+              state: previo.sunat_state,
+              retryable: true,
+            });
+          }
+          if (previo) {
+            return reply.header('idempotent-replay', 'true').send(respuestaReplayResumen(previo));
+          }
+        }
+
         const s = await secrets();
         const result = kind === 'summary'
-          ? await emitirResumen(tenant, s, summarySchema.parse(req.body))
-          : await emitirBaja(tenant, s, voidedSchema.parse(req.body));
+          ? await emitirResumen(tenant, s, summarySchema.parse(req.body), { idempotencyKey })
+          : await emitirBaja(tenant, s, voidedSchema.parse(req.body), { idempotencyKey });
         return reply.send({
           summaryId: result.summaryId,
           xml: result.xml,

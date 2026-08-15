@@ -262,4 +262,74 @@ describe('idempotencia de emisión (integración)', function () {
     assert.notEqual(a.id, b.id);
     assert.equal(a.idempotency_key, b.idempotency_key);
   });
+
+  test('/voided/send con una clave ya enviada devuelve el mismo ticket sin reenviar', async () => {
+    const token = await crearEmpresa();
+    const repo = await import('../src/repositories/documents.ts');
+    const clave = 'clave-baja-ya-enviada';
+
+    const row = await repo.crearResumen({
+      tenantId: TENANT_ID,
+      tipo: 'RA',
+      nombreArchivo: `${RUC}-RA-20260731-1`,
+      fechaReferencia: '2026-07-31',
+      payload: {},
+      idempotencyKey: clave,
+    });
+    await repo.actualizarResumen(row.id, { ticket: '1785416448507', state: 'EN_COLA_SUNAT' });
+
+    const res = await ctx.app!.inject({
+      method: 'POST',
+      url: '/api/v1/voided/send',
+      headers: { authorization: `Bearer ${token}`, 'idempotency-key': clave },
+      payload: {
+        correlativo: 2,
+        fecGeneracion: '2026-07-30',
+        details: [{ tipoDoc: '01', serie: 'F001', correlativo: '1', desMotivoBaja: 'ERROR DE EMISIÓN' }],
+      },
+    });
+
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.headers['idempotent-replay'], 'true');
+    const body = res.json() as { summaryId: string; state: string; sunatResponse: { ticket?: string } };
+    assert.equal(body.summaryId, row.id);
+    assert.equal(body.state, 'EN_COLA_SUNAT');
+    assert.equal(body.sunatResponse.ticket, '1785416448507');
+
+    // El replay no creó otro RA.
+    const { query } = await import('../src/db/pool.ts');
+    const { rows } = await query('SELECT id FROM summary_documents');
+    assert.equal(rows.length, 1);
+  });
+
+  test('/voided/send con un envío en curso responde 409 reinteligible', async () => {
+    const token = await crearEmpresa();
+    const repo = await import('../src/repositories/documents.ts');
+    const clave = 'clave-baja-en-vuelo';
+
+    await repo.crearResumen({
+      tenantId: TENANT_ID,
+      tipo: 'RA',
+      nombreArchivo: `${RUC}-RA-20260731-2`,
+      fechaReferencia: '2026-07-31',
+      payload: {},
+      idempotencyKey: clave,
+    });
+
+    const res = await ctx.app!.inject({
+      method: 'POST',
+      url: '/api/v1/voided/send',
+      headers: { authorization: `Bearer ${token}`, 'idempotency-key': clave },
+      payload: {
+        correlativo: 3,
+        fecGeneracion: '2026-07-30',
+        details: [{ tipoDoc: '01', serie: 'F001', correlativo: '2', desMotivoBaja: 'ERROR DE EMISIÓN' }],
+      },
+    });
+
+    assert.equal(res.statusCode, 409);
+    const body = res.json() as { summaryId: string; state: string; retryable: boolean };
+    assert.equal(body.state, 'PENDIENTE');
+    assert.equal(body.retryable, true);
+  });
 });

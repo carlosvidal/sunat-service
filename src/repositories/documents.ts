@@ -303,6 +303,7 @@ export interface SummaryRow {
   xml_path: string | null;
   cdr_path: string | null;
   digest_value: string | null;
+  idempotency_key: string | null;
   payload: unknown;
 }
 
@@ -312,16 +313,40 @@ export async function crearResumen(input: {
   nombreArchivo: string;
   fechaReferencia: string;
   payload: unknown;
+  idempotencyKey?: string;
 }): Promise<SummaryRow> {
   const id = randomUUID();
+  try {
+    const { rows } = await query<SummaryRow>(
+      `INSERT INTO summary_documents (id, tenant_id, tipo, nombre_archivo, fecha_referencia, payload, idempotency_key)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)
+       ON CONFLICT (tenant_id, nombre_archivo) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()
+       RETURNING *`,
+      [id, input.tenantId, input.tipo, input.nombreArchivo, input.fechaReferencia, JSON.stringify(input.payload), input.idempotencyKey ?? null],
+    );
+    return rows[0]!;
+  } catch (err) {
+    // Dos llamadas con la misma clave en carrera: gana la primera y la segunda
+    // recupera su fila, que es exactamente lo que un reintento necesita.
+    if ((err as { code?: string }).code === '23505') {
+      const previa = input.idempotencyKey
+        ? await buscarResumenPorIdempotencyKey(input.tenantId, input.idempotencyKey)
+        : null;
+      if (previa) return previa;
+    }
+    throw err;
+  }
+}
+
+export async function buscarResumenPorIdempotencyKey(
+  tenantId: string,
+  idempotencyKey: string,
+): Promise<SummaryRow | null> {
   const { rows } = await query<SummaryRow>(
-    `INSERT INTO summary_documents (id, tenant_id, tipo, nombre_archivo, fecha_referencia, payload)
-     VALUES ($1,$2,$3,$4,$5,$6)
-     ON CONFLICT (tenant_id, nombre_archivo) DO UPDATE SET payload = EXCLUDED.payload, updated_at = NOW()
-     RETURNING *`,
-    [id, input.tenantId, input.tipo, input.nombreArchivo, input.fechaReferencia, JSON.stringify(input.payload)],
+    'SELECT * FROM summary_documents WHERE tenant_id = $1 AND idempotency_key = $2',
+    [tenantId, idempotencyKey],
   );
-  return rows[0]!;
+  return rows[0] ?? null;
 }
 
 export async function actualizarResumen(id: string, u: DocumentUpdate): Promise<void> {

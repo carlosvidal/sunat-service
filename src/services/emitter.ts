@@ -242,22 +242,28 @@ export interface ResumenResult {
 }
 
 /** Envía un Resumen Diario de Boletas (RC). Devuelve el ticket de SUNAT. */
-export async function emitirResumen(tenant: TenantRow, secrets: TenantSecrets, input: SummaryInput): Promise<ResumenResult> {
+export async function emitirResumen(
+  tenant: TenantRow, secrets: TenantSecrets, input: SummaryInput,
+  options: { idempotencyKey?: string } = {},
+): Promise<ResumenResult> {
   const company = input.company ?? companyOf(tenant);
   // El ID/nombre del RC debe llevar la fecha de generación del resumen
   // (IssueDate = fecResumen); SUNAT rechaza con 2346 si no coinciden.
   const fechaResumen = input.fecResumen ?? input.fecGeneracion;
   const { name, xmlId } = nombreResumen(tenant.ruc, fechaResumen, input.correlativo);
   const doc: SummaryDoc = { ...input, company, xmlId };
-  return enviarAsincrono(tenant, secrets, 'RC', name, buildSummaryXml(doc), fechaResumen, input);
+  return enviarAsincrono(tenant, secrets, 'RC', name, buildSummaryXml(doc), fechaResumen, input, options);
 }
 
 /** Envía una Comunicación de Baja (RA). Devuelve el ticket de SUNAT. */
-export async function emitirBaja(tenant: TenantRow, secrets: TenantSecrets, input: VoidedInput): Promise<ResumenResult> {
+export async function emitirBaja(
+  tenant: TenantRow, secrets: TenantSecrets, input: VoidedInput,
+  options: { idempotencyKey?: string } = {},
+): Promise<ResumenResult> {
   const company = input.company ?? companyOf(tenant);
   const { name, xmlId } = nombreBaja(tenant.ruc, input.fecComunicacion ?? input.fecGeneracion, input.correlativo);
   const doc: VoidedDoc = { ...input, company, xmlId };
-  return enviarAsincrono(tenant, secrets, 'RA', name, buildVoidedXml(doc), input.fecGeneracion, input);
+  return enviarAsincrono(tenant, secrets, 'RA', name, buildVoidedXml(doc), input.fecGeneracion, input, options);
 }
 
 async function enviarAsincrono(
@@ -268,6 +274,7 @@ async function enviarAsincrono(
   unsignedXml: string,
   fechaReferencia: string,
   payload: unknown,
+  options: { idempotencyKey?: string } = {},
 ): Promise<ResumenResult> {
   const storage = getStorage();
   const signed = signUbl(unsignedXml, secrets.certificate.privateKeyPem, secrets.certificate.certificatePem);
@@ -277,7 +284,17 @@ async function enviarAsincrono(
     nombreArchivo: fileName,
     fechaReferencia: isoDate(fechaReferencia),
     payload,
+    idempotencyKey: options.idempotencyKey,
   });
+
+  // La fila ya existía (reintento con la misma clave o el mismo nombre de
+  // archivo) y ya fue enviada: devolver su ticket en vez de mandar otro igual.
+  if (row.ticket) {
+    return {
+      summaryId: row.id, fileName, xml: signed.xml, hash: signed.digestValue,
+      ticket: row.ticket, state: row.sunat_state,
+    };
+  }
 
   const fecha = isoDate(fechaReferencia);
   const xmlPath = await storage.put(artifactKey(tenant.ruc, fecha, fileName, 'xml'), Buffer.from(signed.xml, 'utf8'), 'application/xml');
