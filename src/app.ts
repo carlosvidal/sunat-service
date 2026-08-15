@@ -8,6 +8,7 @@ import { summaryRoutes } from './http/routes/summary.ts';
 import { despatchRoutes } from './http/routes/despatch.ts';
 import { retPerRoutes } from './http/routes/retention.ts';
 import { documentRoutes } from './http/routes/documents.ts';
+import { sireRoutes } from './http/routes/sire.ts';
 import { adminRoutes, backofficeUi } from './http/routes/admin.ts';
 import { operatorRoutes } from './http/routes/operators.ts';
 import { exampleRoutes } from './http/routes/examples-route.ts';
@@ -67,6 +68,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(retPerRoutes('20'), { prefix: '/api/v1/retention' });
   await app.register(retPerRoutes('40'), { prefix: '/api/v1/perception' });
   await app.register(documentRoutes, { prefix: '/api/v1' });
+  await app.register(sireRoutes, { prefix: '/api/v1/sire' });
   await app.register(exampleRoutes, { prefix: '/api/v1' });
   await app.register(adminRoutes, { prefix: '/api/v1' });
   await app.register(backofficeUi);

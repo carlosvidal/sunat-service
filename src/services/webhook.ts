@@ -4,7 +4,9 @@ import { config } from '../config.ts';
 import type { TenantRow } from '../repositories/tenants.ts';
 
 export interface WebhookEvent {
-  event: 'cpe.aceptado' | 'cpe.rechazado' | 'cpe.excepcion' | 'resumen.procesado';
+  event:
+    | 'cpe.aceptado' | 'cpe.rechazado' | 'cpe.excepcion' | 'resumen.procesado'
+    | 'rvie.propuesta.lista' | 'rvie.propuesta.error';
   tenant_id: string;
   ruc: string;
   document_id?: string;
@@ -14,6 +16,10 @@ export interface WebhookEvent {
   code?: string;
   description?: string;
   notes?: string[];
+  /** Periodo tributario (YYYYMM) en los eventos del SIRE. */
+  periodo?: string;
+  /** Registros persistidos de la propuesta del RVIE. */
+  registros?: number;
 }
 
 /**

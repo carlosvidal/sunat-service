@@ -18,7 +18,7 @@ Todo con **pnpm** (npm está redirigido a pnpm por corepack en este entorno).
 pnpm migrate                 # crea/actualiza el esquema (idempotente)
 pnpm dev                     # API con --watch
 pnpm dev:worker              # worker de la cola
-pnpm test                    # 35 pruebas (node:test)
+pnpm test                    # pruebas (node:test); las de integración se saltan sin Postgres
 pnpm typecheck               # tsc --noEmit
 pnpm build && pnpm start     # producción
 
@@ -57,6 +57,52 @@ entra por una ruta distinta pero converge en el mismo pipeline:
 | Firma XMLDSig | `src/ubl/sign.ts` |
 | Transporte | `src/sunat/soap.ts` (CPE) · `src/sunat/gre.ts` (guías, REST + OAuth2) |
 | Persistencia | `src/repositories/{tenants,documents}.ts` |
+
+### SIRE (RVIE)
+
+Módulo aparte del pipeline de emisión: no genera XML ni consume correlativos.
+Descarga la propuesta del Registro de Ventas e Ingresos que SUNAT construye con
+todos los CPE que recibió del contribuyente y la contrasta con
+`electronic_documents`.
+
+| Capa | Dónde |
+| --- | --- |
+| Token OAuth2 compartido | `src/sunat/oauth.ts` |
+| Cliente REST | `src/sunat/sire.ts` |
+| Parseo del archivo plano | `src/sire/propuesta.ts` |
+| Orquestación y conciliación | `src/services/rvie.ts` |
+| Persistencia | `src/repositories/sire.ts` (`sire_solicitudes`, `sire_propuesta_items`) |
+| Rutas | `src/http/routes/sire.ts` (`/api/v1/sire/rvie/*`) |
+
+Cosas que hay que saber antes de tocarlo:
+
+- **Es sólo lectura, y a propósito.** Aceptar o reemplazar la propuesta tiene
+  efecto legal sobre el registro del contribuyente, y reemplazarla con los datos
+  de este servicio omitiría los comprobantes que la empresa emita por otros
+  canales. Además, los servicios de carga del SIRE exigen un cliente TUS en Java
+  según el manual de SUNAT.
+- **El SIRE usa `grant_type=password`, no `client_credentials`.** Va al mismo
+  host que la GRE (`api-seguridad.sunat.gob.pe`) pero con scope
+  `https://api-sire.sunat.gob.pe`, `username` = RUC + usuario SOL concatenados y
+  `password` = clave SOL. Por eso el caché de tokens de `oauth.ts` se indexa por
+  **scope y usuario**, no sólo por `client_id`: un mismo `client_id` sirve para
+  varias APIs y devolver el token equivocado produce un 401 opaco.
+- **No hay ambiente BETA.** SUNAT expone una única URL productiva. Una empresa
+  registrada en `beta` no puede usar el SIRE y el servicio lo rechaza con un 400
+  antes de salir a la red.
+- **Ciclo asíncrono en tres pasos**: `exportapropuesta` → `numTicket` →
+  `consultaestadotickets` (hasta estado terminal `04`/`06`) → `archivoreporte`,
+  que devuelve un ZIP con un TXT. El worker lo sigue con el job `sire-ticket`,
+  reprogramándose cada 3 min mientras SUNAT procesa, igual que hacen `ticket` y
+  `ticket-guia`.
+- **El mapa de columnas del TXT vive en `CAMPOS_PROPUESTA`**, numerado como el
+  Anexo N.º 2 de la RS 112-2021/SUNAT para poder contrastarlo con el texto legal.
+  Si SUNAT reordena columnas, se corrige ahí y en `tests/fixtures/propuesta-rvie.txt`.
+- **Los consolidados diarios se emparejan por rango.** Una fila de la propuesta
+  puede cubrir `B001-1` a `B001-50`; sin eso, cada boleta se reportaría como
+  faltante y la conciliación sería inservible para retail.
+- **Pendiente**: nada de esto se ha ejercitado contra SUNAT real. Las pruebas
+  usan un servidor HTTP local con las respuestas del manual.
 
 ### Decisiones que hay que conocer antes de tocar código
 

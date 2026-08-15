@@ -7,6 +7,7 @@ import {
   consultarTicket, consultarTicketGuia, emitirBaja, emitirGuia,
   emitirResumen, emitirRetPer, emitirVenta,
 } from './services/emitter.ts';
+import { consultarSolicitud } from './services/rvie.ts';
 import { notify } from './services/webhook.ts';
 import { closePool } from './db/pool.ts';
 import { SunatError, SunatTransportError } from './sunat/errors.ts';
@@ -94,6 +95,26 @@ async function procesar(job: Job<EmisionJob>): Promise<unknown> {
         notes: result.cdrResponse?.notes,
       }).catch((err) => log.warn({ err }, 'webhook falló'));
       return { ticket: data.ticket, code: result.cdrResponse?.code };
+    }
+    case 'sire-ticket': {
+      const result = await consultarSolicitud(tenant, secrets, data.ticket);
+      if (result.procesando) {
+        // SUNAT tarda minutos en generar la propuesta de un periodo completo:
+        // se reprograma la consulta en vez de marcar el job como fallido.
+        await getQueue().add('sire-ticket', data, { delay: 180_000 });
+        return { ticket: data.ticket, estado: result.estado, procesando: true };
+      }
+      await notify(tenant, {
+        event: result.estado === 'LISTO' ? 'rvie.propuesta.lista' : 'rvie.propuesta.error',
+        tenant_id: tenant.tenant_id,
+        ruc: tenant.ruc,
+        ticket: data.ticket,
+        periodo: data.periodo,
+        state: result.estado,
+        description: result.error ?? result.desEstadoProceso,
+        registros: result.cntRegistros,
+      }).catch((err) => log.warn({ err }, 'webhook falló'));
+      return { ticket: data.ticket, estado: result.estado, registros: result.cntRegistros };
     }
     case 'ticket': {
       const result = await consultarTicket(tenant, secrets, data.ticket);

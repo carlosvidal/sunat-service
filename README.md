@@ -13,6 +13,7 @@ facto en el ecosistema peruano: los mismos campos producen el mismo XML.
 - **Comprobantes:** Factura (01), Boleta (03), Nota de Crédito (07), Nota de Débito (08),
   Retención (20), Percepción (40), Resumen Diario de Boletas (RC),
   Comunicación de Baja (RA), Guía de Remisión (GRE 2022)
+- **SIRE:** descarga de la propuesta del RVIE y conciliación contra lo emitido (sólo lectura)
 
 ---
 
@@ -160,6 +161,49 @@ curl -X POST localhost:3000/api/v1/companies \
 | `POST` | `/retention/xml` · `/retention/pdf` | XML firmado y representación impresa (ídem `/perception/*`). |
 | `GET` | `/documents` | Histórico con filtros (`state`, `desde`, `hasta`, `limit`, `offset`). |
 | `GET` | `/documents/:id` · `/documents/:id/{xml\|cdr\|pdf}` | Detalle y descarga de artefactos. |
+
+### SIRE — Registro de Ventas e Ingresos (token de empresa)
+
+Descarga la **propuesta del RVIE** que SUNAT construye con todos los comprobantes
+que recibió del contribuyente y la contrasta con lo emitido por este servicio.
+
+| Método | Ruta | Descripción |
+| --- | --- | --- |
+| `POST` | `/sire/rvie/:periodo/propuesta` | Solicita la propuesta del periodo (`YYYYMM`). Devuelve un `ticket`. |
+| `GET` | `/sire/rvie/tickets/:ticket` | Estado del ticket; al terminar descarga y persiste los registros. |
+| `GET` | `/sire/rvie/:periodo/propuesta` | Registros ya descargados. |
+| `GET` | `/sire/rvie/:periodo/conciliacion` | Diferencias contra los comprobantes emitidos. |
+| `GET` | `/sire/rvie/:periodo/archivo` | ZIP original de SUNAT, sin procesar. |
+
+```bash
+TICKET=$(curl -sX POST localhost:3000/api/v1/sire/rvie/202608/propuesta \
+  -H "authorization: Bearer $TOKEN" | jq -r .ticket)
+
+# SUNAT tarda minutos. Con Redis el worker sigue el ticket solo; si no:
+curl -s localhost:3000/api/v1/sire/rvie/tickets/$TICKET -H "authorization: Bearer $TOKEN"
+
+curl -s localhost:3000/api/v1/sire/rvie/202608/conciliacion -H "authorization: Bearer $TOKEN"
+```
+
+La conciliación devuelve tres grupos:
+
+- `solo_en_sunat` — SUNAT lo tiene y este servicio no. **Es normal** si la empresa
+  emite también por otro canal.
+- `solo_en_sistema` — emitido y aceptado aquí, pero ausente de la propuesta. Es lo
+  que hay que revisar.
+- `diferencias` — el mismo comprobante con distinto importe o moneda.
+
+**Requisitos y límites:**
+
+- La empresa debe estar en **producción**: el SIRE no tiene ambiente de pruebas y
+  una empresa en `beta` recibe un `400`.
+- Necesita **Credenciales de API SUNAT** (`client_id`/`client_secret`, las mismas
+  que la GRE) registradas en el portal SOL con acceso a `https://api-sire.sunat.gob.pe`.
+  El token se pide con el grant `password`, así que también usa el usuario y la
+  clave SOL que ya guarda la empresa.
+- **Sólo lectura.** No acepta, reemplaza ni registra preliminares: esas operaciones
+  tienen efecto legal sobre el registro del contribuyente.
+- Eventos de webhook: `rvie.propuesta.lista` y `rvie.propuesta.error`.
 
 ### Ejemplos (público)
 

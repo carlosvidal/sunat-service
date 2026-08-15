@@ -84,6 +84,7 @@ export const openapiPlugin = fp(async (app: FastifyInstance) => {
         { name: 'retencion', description: 'Comprobante de Retención (20).' },
         { name: 'percepcion', description: 'Comprobante de Percepción (40).' },
         { name: 'documentos', description: 'Histórico de comprobantes y descarga de artefactos.' },
+        { name: 'sire', description: 'SIRE — propuesta del RVIE y conciliación con lo emitido. Sólo lectura; requiere empresa en producción con credenciales de API SUNAT.' },
         { name: 'ejemplos', description: 'Payloads de ejemplo listos para copiar (público).' },
         { name: 'backoffice', description: 'Monitoreo y operación (requiere X-API-Key de super-admin).' },
       ],

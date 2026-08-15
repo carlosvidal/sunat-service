@@ -152,3 +152,72 @@ ALTER TABLE summary_documents
 CREATE UNIQUE INDEX IF NOT EXISTS uq_summary_idempotency
     ON summary_documents (tenant_id, idempotency_key)
     WHERE idempotency_key IS NOT NULL;
+
+-- ---------------------------------------------------------------------------
+-- SIRE — Registro de Ventas e Ingresos Electrónico (RVIE)
+--
+-- Sólo lectura: se descarga la propuesta que SUNAT construye con todos los CPE
+-- que recibió del contribuyente y se contrasta con `electronic_documents`. No
+-- se acepta, reemplaza ni registra preliminar: eso tiene efecto legal sobre el
+-- registro del contribuyente y queda fuera de este servicio.
+-- ---------------------------------------------------------------------------
+
+-- Una fila por solicitud de propuesta. SUNAT responde con un ticket y el
+-- archivo se genera de forma asíncrona, así que el ciclo de vida se persiste
+-- para poder reanudar la consulta tras un reinicio del worker.
+CREATE TABLE IF NOT EXISTS sire_solicitudes (
+    id                       UUID         PRIMARY KEY,
+    tenant_id                VARCHAR(64)  NOT NULL REFERENCES tenant_sunat_profiles(tenant_id) ON DELETE CASCADE,
+    periodo                  CHAR(6)      NOT NULL,
+    num_ticket               VARCHAR(30)  NOT NULL,
+    estado                   VARCHAR(12)  NOT NULL DEFAULT 'SOLICITADO'
+                               CHECK (estado IN ('SOLICITADO','PROCESANDO','LISTO','ERROR')),
+    cod_estado_proceso       VARCHAR(4),
+    des_estado_proceso       TEXT,
+    nom_archivo_reporte      VARCHAR(255),
+    cod_tipo_archivo_reporte VARCHAR(4),
+    archivo_path             VARCHAR(500),
+    cnt_registros            INT,
+    last_error               TEXT,
+    created_at               TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    updated_at               TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+
+    UNIQUE (tenant_id, num_ticket)
+);
+
+CREATE INDEX IF NOT EXISTS idx_sire_solicitudes_periodo
+    ON sire_solicitudes (tenant_id, periodo, created_at DESC);
+
+-- Un registro por comprobante de la propuesta. La clave única replica la de
+-- `electronic_documents` (tenant + tipo + serie + correlativo) para que el
+-- emparejamiento de la conciliación sea directo.
+--
+-- `correlativo` es TEXT y no BIGINT: la propuesta incluye documentos con
+-- numeración no numérica y consolidados diarios cuyo "número" es el inicial de
+-- un rango.
+CREATE TABLE IF NOT EXISTS sire_propuesta_items (
+    id                   UUID         PRIMARY KEY,
+    tenant_id            VARCHAR(64)  NOT NULL REFERENCES tenant_sunat_profiles(tenant_id) ON DELETE CASCADE,
+    periodo              CHAR(6)      NOT NULL,
+    -- El Anexo N.º 2 fija el CAR en 27 caracteres, pero la columna va holgada a
+    -- propósito: un valor más largo del esperado abortaría la transacción y con
+    -- ella la carga completa del periodo. Mejor guardarlo que perderlo todo.
+    car_sunat            VARCHAR(40),
+    tipo_comprobante     VARCHAR(2)   NOT NULL,
+    serie                VARCHAR(20)  NOT NULL,
+    correlativo          VARCHAR(20)  NOT NULL,
+    correlativo_final    VARCHAR(20),
+    fecha_emision        DATE,
+    cliente_tipo_doc     VARCHAR(1),
+    cliente_num_doc      VARCHAR(15),
+    cliente_razon_social TEXT,
+    moneda               VARCHAR(3)   NOT NULL DEFAULT 'PEN',
+    monto_total          NUMERIC(14, 2) NOT NULL DEFAULT 0,
+    raw                  JSONB        NOT NULL,
+    created_at           TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+
+    UNIQUE (tenant_id, periodo, tipo_comprobante, serie, correlativo)
+);
+
+CREATE INDEX IF NOT EXISTS idx_sire_items_periodo
+    ON sire_propuesta_items (tenant_id, periodo);

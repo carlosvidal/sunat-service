@@ -3,6 +3,10 @@ import { request } from 'undici';
 import { config } from '../config.ts';
 import { ENDPOINTS, type Ambiente } from './endpoints.ts';
 import { SunatError, SunatTransportError } from './errors.ts';
+import { getSunatToken } from './oauth.ts';
+
+/** URI del API de comprobantes: el scope que SUNAT exige para la GRE. */
+const GRE_SCOPE = 'https://api-cpe.sunat.gob.pe';
 
 export interface GreCredentials {
   ruc: string;
@@ -25,8 +29,6 @@ export interface GreTicketResult {
   error?: { numError?: string; desError?: string };
 }
 
-const tokenCache = new Map<string, { token: string; expiresAt: number }>();
-
 /**
  * Cliente de la API REST de la nueva Guía de Remisión Electrónica (GRE).
  * A diferencia del resto de CPE, no usa SOAP sino OAuth2 + JSON.
@@ -42,40 +44,13 @@ export class GreRestClient {
 
   /** Token OAuth2 (client_credentials). Se cachea hasta 60 s antes de expirar. */
   async token(): Promise<string> {
-    const key = `${this.ambiente}:${this.creds.clientId}`;
-    const cached = tokenCache.get(key);
-    if (cached && cached.expiresAt > Date.now()) return cached.token;
-
-    const url = `${ENDPOINTS[this.ambiente].greToken}/${this.creds.clientId}/oauth2/token/`;
-    const body = new URLSearchParams({
-      grant_type: 'client_credentials',
-      scope: 'https://api-cpe.sunat.gob.pe',
-      client_id: this.creds.clientId,
-      client_secret: this.creds.clientSecret,
-    }).toString();
-
-    const res = await request(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body,
-      headersTimeout: config.sunat.timeoutMs,
-      bodyTimeout: config.sunat.timeoutMs,
-    }).catch((err) => {
-      throw new SunatTransportError(`No se pudo obtener el token GRE: ${(err as Error).message}`, err);
+    return getSunatToken({
+      tokenBaseUrl: ENDPOINTS[this.ambiente].greToken,
+      clientId: this.creds.clientId,
+      clientSecret: this.creds.clientSecret,
+      scope: GRE_SCOPE,
+      grantType: 'client_credentials',
     });
-
-    const text = await res.body.text();
-    if (res.statusCode >= 300) {
-      throw new SunatError('0100', `SUNAT rechazó las credenciales de API GRE (HTTP ${res.statusCode}): ${text.slice(0, 300)}`);
-    }
-    const json = JSON.parse(text) as { access_token?: string; expires_in?: number };
-    if (!json.access_token) throw new SunatTransportError('SUNAT no devolvió access_token');
-
-    tokenCache.set(key, {
-      token: json.access_token,
-      expiresAt: Date.now() + Math.max(30, (json.expires_in ?? 3600) - 60) * 1000,
-    });
-    return json.access_token;
   }
 
   /** Envía el .zip de la guía. Devuelve el ticket a consultar. */
