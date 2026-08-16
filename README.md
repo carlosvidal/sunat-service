@@ -205,6 +205,20 @@ La conciliación devuelve tres grupos:
   tienen efecto legal sobre el registro del contribuyente.
 - Eventos de webhook: `rvie.propuesta.lista` y `rvie.propuesta.error`.
 
+**Verificar el formato del archivo.** El SIRE no tiene ambiente de pruebas, así
+que el mapa de columnas del archivo plano está armado con el Anexo N.º 2 de la
+RS 112-2021/SUNAT y **no** contra una descarga real. Antes de fiarte de los
+importes, contrástalo:
+
+```bash
+# Basta un TXT bajado a mano del portal SOL: no requiere credenciales de API.
+pnpm verificar:rvie --archivo propuesta.zip
+```
+
+Vuelca cada columna numerada como en la resolución, la compara con lo que
+interpretó el parser y señala qué columna encaja con cada campo si el mapa está
+corrido. Devuelve `0` si todo coincide.
+
 ### Ejemplos (público)
 
 | Método | Ruta | Descripción |

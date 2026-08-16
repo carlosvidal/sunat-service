@@ -10,7 +10,8 @@
     "dev:worker": "node --experimental-strip-types --watch src/worker.ts",
     "migrate": "node --experimental-strip-types src/index.ts --migrate",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test tests/*.test.ts"
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "verificar:rvie": "node --experimental-strip-types scripts/verificar-rvie.ts"
   },
   "keywords": [
     "sunat",

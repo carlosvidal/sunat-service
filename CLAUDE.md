@@ -104,6 +104,23 @@ Cosas que hay que saber antes de tocarlo:
 - **Pendiente**: nada de esto se ha ejercitado contra SUNAT real. Las pruebas
   usan un servidor HTTP local con las respuestas del manual.
 
+Para cerrar esa brecha hay un verificador que contrasta el mapa de columnas
+contra un archivo real y diagnostica si está corrido:
+
+```bash
+# Sobre un archivo ya descargado. No necesita credenciales: sirve el TXT que
+# bajes a mano desde el portal SOL, que es la vía más rápida de validar el mapa.
+pnpm verificar:rvie --archivo ~/Descargas/propuesta.zip
+
+# Ciclo completo contra la API (empresa en producción con credenciales de API).
+pnpm verificar:rvie --token "$TOKEN" --periodo 202607
+```
+
+Sale `0` si el mapa coincide y `1` si hay discrepancias, listando para cada
+campo qué columna sí encaja con su patrón. Si un mismo desplazamiento explica
+todos los fallos lo dice, que es el caso probable cuando SUNAT inserta o quita
+una columna.
+
 ### Decisiones que hay que conocer antes de tocar código
 
 **Los totales enviados nunca se sobrescriben.** `completarTotales` solo rellena lo
