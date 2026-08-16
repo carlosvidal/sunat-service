@@ -8,7 +8,10 @@ Microservicio de emisión electrónica SUNAT (Node 22 + TypeScript + Fastify). E
 manual de usuario vive en un repositorio aparte (`sunat-docs`, VitePress).
 
 En `reference/PDR-microservicio-sunat.md` está la especificación original del
-servicio.
+servicio. En `reference/SIRE-alcance-y-siguientes-pasos.md`, por qué el módulo
+SIRE es de sólo lectura, qué costaría añadir el RCE, dónde debe vivir el camino
+de escritura (y por qué no hace falta Java pese a lo que dice el manual) y en qué
+orden conviene seguir.
 
 ## Comandos
 
