@@ -538,3 +538,50 @@ test('UBL: el resumen diario acepta otra moneda y notas que afectan boletas', ()
   assert.match(xml, /<cbc:ConditionCode>3<\/cbc:ConditionCode>/);
   assert.match(xml, /<cac:BillingReference><cac:InvoiceDocumentReference><cbc:ID>B001-1<\/cbc:ID><cbc:DocumentTypeCode>03<\/cbc:DocumentTypeCode>/);
 });
+
+test('totales: la factura recibe formaPago Contado si el emisor no la declara', () => {
+  // Sin PaymentTerms SUNAT rechaza con [3244], cuyo texto habla del tipo de
+  // transaccion y manda a revisar `tipoOperacion`, que suele estar bien.
+  const doc = completarTotales(facturaBase());
+  assert.deepEqual(doc.formaPago, { tipo: 'Contado', moneda: 'PEN' });
+});
+
+test('totales: la boleta tambien recibe el default, y respeta la moneda del documento', () => {
+  const doc = completarTotales(invoiceSchema.parse({
+    tipoDoc: '03', serie: 'B001', tipoMoneda: 'USD',
+    client: { tipoDoc: '1', numDoc: '46543212', rznSocial: 'JUAN PEREZ' },
+    details: [{ codProducto: 'P1', unidad: 'NIU', descripcion: 'P', cantidad: 1, mtoValorUnitario: 10 }],
+  }));
+  assert.deepEqual(doc.formaPago, { tipo: 'Contado', moneda: 'USD' });
+});
+
+test('totales: una formaPago declarada nunca se sobrescribe', () => {
+  const doc = completarTotales(facturaBase({
+    formaPago: { moneda: 'PEN', tipo: 'Credito', monto: 236 },
+  }));
+  assert.equal(doc.formaPago?.tipo, 'Credito');
+  assert.equal(doc.formaPago?.monto, 236);
+});
+
+test('totales: con cuotas NO se asume Contado', () => {
+  // Marcar Contado un documento que trae cuotas produciria un XML que se
+  // contradice a si mismo; ese caso lo tiene que declarar el emisor.
+  const doc = completarTotales(facturaBase({
+    cuotas: [{ moneda: 'PEN', monto: 236, fechaPago: '2026-08-29' }],
+  }));
+  assert.equal(doc.formaPago, undefined);
+});
+
+test('totales: las notas de credito no llevan formaPago', () => {
+  const doc = completarTotales(noteSchema.parse({
+    tipoDoc: '07', serie: 'FC01', tipDocAfectado: '01', numDocfectado: 'F001-1',
+    codMotivo: '01', desMotivo: 'ANULACION', tipoMoneda: 'PEN', client: clientData,
+    details: [{ codProducto: 'P1', unidad: 'NIU', descripcion: 'P', cantidad: 1, mtoValorUnitario: 100 }],
+  }));
+  assert.equal(doc.formaPago, undefined);
+});
+
+test('UBL: el default de formaPago llega al XML como PaymentTerms Contado', () => {
+  const xml = buildSaleXml(toDoc(facturaBase()));
+  assert.match(xml, /<cbc:PaymentMeansID>Contado<\/cbc:PaymentMeansID>/);
+});

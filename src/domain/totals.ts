@@ -105,6 +105,25 @@ export function completarTotales<T extends SaleLike>(doc: T): T {
   }
   out.legends = legends;
 
+  // Forma de pago: obligatoria en factura y boleta desde la RC 000193-2020.
+  // Si falta, SUNAT rechaza con `[3244] Debe consignar la informacion del tipo
+  // de transaccion del comprobante` — un mensaje que apunta al catálogo 51 y
+  // manda a revisar `tipoOperacion`, que suele estar bien. Costó dos
+  // correlativos quemados descubrirlo contra BETA (2026-09-02), y como la
+  // boleta sí se acepta sin él, el fallo aparece solo en facturas.
+  //
+  // Greenter asume Contado en el mismo caso y se hace igual, pero solo cuando
+  // el emisor no declaró nada: un documento con `formaPago` propio no se toca.
+  // Tampoco se toca si trae `cuotas`, porque ahí la operación es al crédito y
+  // marcarla Contado produciría un XML que se contradice a sí mismo; ese caso
+  // sigue exigiendo que el emisor lo declare.
+  //
+  // Las notas (07/08) no llevan PaymentTerms, así que quedan fuera.
+  const esVenta = out.tipoDoc === '01' || out.tipoDoc === '03';
+  if (esVenta && !out.formaPago && !out.cuotas?.length) {
+    out.formaPago = { tipo: 'Contado', moneda: out.tipoMoneda };
+  }
+
   return out;
 }
 
