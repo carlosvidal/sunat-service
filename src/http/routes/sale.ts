@@ -62,6 +62,8 @@ async function respuestaReplay(row: DocumentRow): Promise<Record<string, unknown
   const accepted = row.sunat_state === 'ACEPTADO' || row.sunat_state === 'ACEPTADO_CON_OBSERVACIONES';
   return {
     documentId: row.id,
+    serie: row.serie,
+    correlativo: Number(row.correlativo),
     xml,
     hash: row.digest_value ?? '',
     state: row.sunat_state,
@@ -164,6 +166,8 @@ export function saleRoutes(kind: Kind) {
         const result = await emitirVenta(tenant, await secrets(), input, { idempotencyKey });
         return reply.send({
           documentId: result.documentId,
+          serie: result.serie,
+          correlativo: result.correlativo,
           xml: result.xml,
           hash: result.hash,
           state: result.state,

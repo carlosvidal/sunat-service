@@ -168,10 +168,15 @@ describe('idempotencia de emisión (integración)', function () {
     assert.equal(res.statusCode, 200);
     assert.equal(res.headers['idempotent-replay'], 'true');
     const body = res.json() as {
-      documentId: string; state: string; hash: string;
+      documentId: string; serie: string; correlativo: number; state: string; hash: string;
       sunatResponse: { success: boolean; cdrResponse: { code: string; accepted: boolean } };
     };
     assert.equal(body.documentId, row.id);
+    // La respuesta de exito trae serie y correlativo, igual que el 409 de
+    // conflicto: sin ellos el llamante tenia que deducir el numero del id de la
+    // CDR o del nombre del archivo.
+    assert.equal(body.serie, 'B001');
+    assert.equal(body.correlativo, 1);
     assert.equal(body.state, 'ACEPTADO');
     assert.equal(body.hash, 'hash-de-prueba');
     assert.equal(body.sunatResponse.success, true);

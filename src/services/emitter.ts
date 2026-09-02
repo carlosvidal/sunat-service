@@ -102,6 +102,15 @@ export async function firmarVenta(tenant: TenantRow, secrets: TenantSecrets, doc
 export interface EmisionResult {
   documentId: string;
   fileName: string;
+  /**
+   * Serie y correlativo con los que quedó registrado el comprobante. Se
+   * devuelven explícitamente porque el correlativo puede haberlo asignado el
+   * servicio (cuando el emisor no lo manda) y el llamante necesita saber cuál
+   * fue para conciliar contra su propia numeración. Antes había que deducirlo
+   * del id de la CDR —que no existe si SUNAT rechaza— o del nombre del archivo.
+   */
+  serie: string;
+  correlativo: number;
   xml: string;
   hash: string;
   state: repo.SunatState;
@@ -163,6 +172,8 @@ export async function emitirVenta(
   const base: EmisionResult = {
     documentId: row.id,
     fileName: artifacts.fileName,
+    serie: row.serie,
+    correlativo: Number(row.correlativo),
     xml: artifacts.xml,
     hash: artifacts.digestValue,
     state: 'EN_COLA_SUNAT',
@@ -606,7 +617,8 @@ export async function emitirRetPer(
 
   const paths: EmisionResult['paths'] = { xml: xmlPath };
   const base: EmisionResult = {
-    documentId: row.id, fileName, xml: signed.xml, hash: signed.digestValue,
+    documentId: row.id, fileName, serie: row.serie, correlativo: Number(row.correlativo),
+    xml: signed.xml, hash: signed.digestValue,
     state: 'EN_COLA_SUNAT', paths,
   };
 
