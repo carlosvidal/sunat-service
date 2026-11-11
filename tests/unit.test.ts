@@ -585,3 +585,16 @@ test('UBL: el default de formaPago llega al XML como PaymentTerms Contado', () =
   const xml = buildSaleXml(toDoc(facturaBase()));
   assert.match(xml, /<cbc:PaymentMeansID>Contado<\/cbc:PaymentMeansID>/);
 });
+
+test('idempotencia: un reintento tras EXCEPCION/RECHAZADO vuelve a emitir, no repite el error', async () => {
+  const { decidirReintento } = await import('../src/domain/idempotency.ts');
+  // El caso real: 0111 de SUNAT quedó en EXCEPCION y cada reintento devolvía
+  // el mismo error sin volver a SUNAT, aunque el emisor ya lo había corregido.
+  assert.equal(decidirReintento('EXCEPCION'), 'reemitir');
+  assert.equal(decidirReintento('RECHAZADO'), 'reemitir');
+  assert.equal(decidirReintento('PENDIENTE'), 'conflicto');
+  assert.equal(decidirReintento('EN_COLA_SUNAT'), 'conflicto');
+  assert.equal(decidirReintento('ACEPTADO'), 'replay');
+  assert.equal(decidirReintento('ACEPTADO_CON_OBSERVACIONES'), 'replay');
+  assert.equal(decidirReintento('ANULADO'), 'replay');
+});

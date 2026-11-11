@@ -198,6 +198,21 @@ export async function buscarPorIdempotencyKey(
   return rows[0] ?? null;
 }
 
+/**
+ * Suelta la clave de idempotencia de un documento que terminó mal, para que el
+ * reintento pueda emitir uno nuevo con la misma clave. Solo actúa sobre
+ * EXCEPCION/RECHAZADO: un documento aceptado o en vuelo nunca pierde su clave.
+ * El documento fallido se conserva tal cual, con su respuesta de SUNAT.
+ */
+export async function liberarIdempotencyKey(id: string): Promise<void> {
+  await query(
+    `UPDATE electronic_documents
+        SET idempotency_key = NULL, updated_at = NOW()
+      WHERE id = $1 AND sunat_state IN ('EXCEPCION', 'RECHAZADO')`,
+    [id],
+  );
+}
+
 export async function obtenerDocumento(id: string): Promise<DocumentRow | null> {
   const { rows } = await query<DocumentRow>('SELECT * FROM electronic_documents WHERE id = $1', [id]);
   return rows[0] ?? null;

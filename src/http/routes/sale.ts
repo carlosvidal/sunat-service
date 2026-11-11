@@ -8,9 +8,10 @@ import { tenantCtx } from '../auth.ts';
 import { sendError } from '../errors.ts';
 import { z } from 'zod';
 import {
-  buscarDocumento, buscarPorIdempotencyKey, siguienteCorrelativo,
+  buscarDocumento, buscarPorIdempotencyKey, liberarIdempotencyKey, siguienteCorrelativo,
   type DocumentRow,
 } from '../../repositories/documents.ts';
+import { decidirReintento } from '../../domain/idempotency.ts';
 import { getStorage } from '../../storage/index.ts';
 import { jsonSchema, respuesta } from '../openapi.ts';
 import {
@@ -43,14 +44,6 @@ const META = {
 
 /** Longitud máxima de la clave de idempotencia; coincide con la columna. */
 const IDEMPOTENCY_KEY_MAX = 64;
-
-/**
- * Estados en los que la emisión aún no concluyó. Con clave de idempotencia
- * repetida se responde 409 (no un replay) porque todavía no hay resultado que
- * devolver: o hay otra petición en vuelo, o el intento quedó huérfano y toca
- * reconciliar contra SUNAT con `GET /status`.
- */
-const ESTADOS_EN_VUELO = new Set(['PENDIENTE', 'EN_COLA_SUNAT']);
 
 /**
  * Reconstruye la respuesta de `/send` a partir de un documento ya emitido, para
@@ -143,7 +136,8 @@ export function saleRoutes(kind: Kind) {
 
         if (idempotencyKey) {
           const previo = await buscarPorIdempotencyKey(tenant.tenant_id, idempotencyKey);
-          if (previo && ESTADOS_EN_VUELO.has(previo.sunat_state)) {
+          const decision = previo ? decidirReintento(previo.sunat_state) : null;
+          if (previo && decision === 'conflicto') {
             // Se devuelve la identidad del documento para que el llamante pueda
             // reconciliar con `GET /status` o `GET /documents/:id` en vez de
             // reintentar a ciegas.
@@ -157,8 +151,18 @@ export function saleRoutes(kind: Kind) {
               retryable: true,
             });
           }
-          if (previo) {
+          if (previo && decision === 'replay') {
             return reply.header('idempotent-replay', 'true').send(await respuestaReplay(previo));
+          }
+          if (previo && decision === 'reemitir') {
+            // Ver decidirReintento(). Si dos reintentos llegan a la vez, ambos
+            // liberan (el segundo no hace nada) y el índice único deja pasar
+            // a uno solo: el otro recibe 409 reintentable.
+            req.log.info(
+              { documentId: previo.id, state: previo.sunat_state, code: previo.sunat_code },
+              'reintento tras emisión fallida: se libera la clave y se emite de nuevo',
+            );
+            await liberarIdempotencyKey(previo.id);
           }
         }
 
