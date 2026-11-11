@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { addressSchema } from '../../domain/schemas.ts';
-import { deleteTenant, findTenant, listTenantsByOperator, toPublic, upsertTenant } from '../../repositories/tenants.ts';
+import { deleteTenant, findTenant, listTenantsByOperator, toPublic, updateTenant, upsertTenant } from '../../repositories/tenants.ts';
 import { tenantBelongsToOperator } from '../../repositories/operators.ts';
 import { generateSelfSignedPfx, loadCertificate } from '../../security/certificate.ts';
 import { issueTenantToken, operatorCtx } from '../auth.ts';
@@ -26,6 +26,25 @@ const companyBody = z.object({
   webhook_url: z.string().refine((v) => /^https?:\/\//.test(v), 'La URL del webhook debe iniciar con http(s)://').optional(),
   webhook_secret: z.string().optional(),
 });
+
+/**
+ * Cambio parcial. La clave SOL va completa (usuario Y clave) o no va: un
+ * usuario nuevo con la clave vieja no autentica, y la clave nunca sale del
+ * servicio para poder combinarla.
+ */
+const companyPatchBody = z.object({
+  razon_social: z.string().min(1).optional(),
+  nombre_comercial: z.string().nullable().optional(),
+  domicilio_fiscal: addressSchema.optional(),
+  environment: z.enum(['beta', 'produccion']).optional(),
+  sol_user: z.string().min(1).optional(),
+  sol_pass: z.string().min(1).optional(),
+  certificado: z.string().min(1).optional(),
+  cert_password: z.string().optional(),
+}).refine(
+  (b) => (b.sol_user === undefined) === (b.sol_pass === undefined),
+  { message: 'El usuario y la clave SOL se envían juntos', path: ['sol_pass'] },
+);
 
 export async function companyRoutes(app: FastifyInstance): Promise<void> {
   // Administración de empresas: requiere una API key de operador válida.
@@ -123,6 +142,50 @@ export async function companyRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(404).send({ code: 404, message: 'Empresa no encontrada' });
     }
     return reply.send(toPublic(tenant));
+  });
+
+  app.patch('/companies/:tenantId', {
+    schema: {
+      tags: ['empresa'],
+      summary: 'Actualizar parte de una empresa',
+      description:
+        'Cambia solo lo que se envía: datos de la empresa, clave SOL (usuario y clave juntos) o ' +
+        'certificado. Permite corregir el domicilio sin reenviar la clave SOL ni el certificado. ' +
+        'El RUC no se puede cambiar. Sólo si la empresa pertenece al operador.',
+      security: seguridad,
+      params: paramsTenant,
+      body: jsonSchema(companyPatchBody),
+      response: {
+        200: respuesta('Empresa actualizada.'),
+        400: respuesta('Datos inválidos o certificado ilegible.'),
+        404: respuesta('No existe.'),
+      },
+    },
+  }, async (req, reply) => {
+    try {
+      const { tenantId } = req.params as { tenantId: string };
+      const { operator } = operatorCtx(req);
+      const tenant = await findTenant(tenantId);
+      if (!tenant || tenant.operator_id !== operator.operator_id) {
+        return reply.code(404).send({ code: 404, message: 'Empresa no encontrada' });
+      }
+      const body = companyPatchBody.parse(req.body);
+      const updated = await updateTenant(tenant, {
+        razonSocial: body.razon_social,
+        nombreComercial: body.nombre_comercial,
+        domicilioFiscal: body.domicilio_fiscal,
+        ambiente: body.environment,
+        sol: body.sol_user !== undefined && body.sol_pass !== undefined
+          ? { user: body.sol_user, pass: body.sol_pass }
+          : undefined,
+        certificado: body.certificado !== undefined
+          ? { base64: body.certificado, password: body.cert_password }
+          : undefined,
+      });
+      return reply.send(toPublic(updated));
+    } catch (err) {
+      return sendError(reply, err);
+    }
   });
 
   /** Reemite el token de emisión de una empresa. */

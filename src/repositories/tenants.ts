@@ -142,6 +142,64 @@ export async function upsertTenant(input: TenantInput): Promise<TenantRow> {
   return rows[0]!;
 }
 
+/**
+ * Cambios parciales sobre una empresa ya registrada. Cada grupo es opcional e
+ * independiente: corregir el domicilio no obliga a reenviar la clave SOL ni el
+ * certificado, que es lo que exigía el alta completa de `upsertTenant`.
+ * El RUC no se cambia por aquí: otro RUC es otra empresa.
+ */
+export interface TenantPatch {
+  razonSocial?: string;
+  nombreComercial?: string | null;
+  domicilioFiscal?: Record<string, unknown>;
+  ambiente?: 'beta' | 'produccion';
+  sol?: { user: string; pass: string };
+  certificado?: { base64: string; password?: string };
+}
+
+export async function updateTenant(row: TenantRow, patch: TenantPatch): Promise<TenantRow> {
+  const vault = getVault();
+  const sets: string[] = [];
+  const params: unknown[] = [];
+  const set = (col: string, value: unknown) => {
+    params.push(value);
+    sets.push(`${col} = $${params.length}`);
+  };
+
+  if (patch.razonSocial !== undefined) set('razon_social', patch.razonSocial);
+  if (patch.nombreComercial !== undefined) set('nombre_comercial', patch.nombreComercial);
+  if (patch.domicilioFiscal !== undefined) set('domicilio_fiscal', JSON.stringify(patch.domicilioFiscal));
+  if (patch.ambiente !== undefined) set('ambiente', patch.ambiente);
+  if (patch.sol) {
+    set('sol_user', patch.sol.user);
+    set('sol_pass_encrypted', await vault.encrypt(patch.sol.pass));
+  }
+  if (patch.certificado) {
+    const certBuffer = Buffer.from(patch.certificado.base64, 'base64');
+    const material = loadCertificate(certBuffer, patch.certificado.password);
+    if (material.ruc && material.ruc !== row.ruc) {
+      throw new InvalidTenantInputError('ruc_mismatch', `El certificado pertenece al RUC ${material.ruc}, no a ${row.ruc}`);
+    }
+    const certPath = certificateKey(row.tenant_id);
+    await getStorage().put(certPath, Buffer.from(await vault.encrypt(certBuffer)));
+    set('cert_blob_path', certPath);
+    set('cert_password_encrypted', await vault.encrypt(patch.certificado.password ?? ''));
+    set('cert_valid_to', material.validTo);
+    set('cert_subject', material.subject);
+  }
+
+  if (sets.length === 0) return row;
+
+  params.push(row.tenant_id);
+  const { rows } = await query<TenantRow>(
+    `UPDATE tenant_sunat_profiles SET ${sets.join(', ')}, updated_at = NOW()
+      WHERE tenant_id = $${params.length}
+      RETURNING *`,
+    params,
+  );
+  return rows[0]!;
+}
+
 export async function findTenant(tenantId: string): Promise<TenantRow | null> {
   const { rows } = await query<TenantRow>('SELECT * FROM tenant_sunat_profiles WHERE tenant_id = $1', [tenantId]);
   return rows[0] ?? null;
