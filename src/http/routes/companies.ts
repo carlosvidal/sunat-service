@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { addressSchema } from '../../domain/schemas.ts';
-import { deleteTenant, findTenant, listTenantsByOperator, toPublic, updateTenant, upsertTenant } from '../../repositories/tenants.ts';
+import { deleteTenant, findTenant, listTenantsByOperator, loadSolPass, toPublic, updateTenant, upsertTenant } from '../../repositories/tenants.ts';
+import { verificarSol } from '../../services/sol-check.ts';
 import { tenantBelongsToOperator } from '../../repositories/operators.ts';
 import { generateSelfSignedPfx, loadCertificate } from '../../security/certificate.ts';
 import { issueTenantToken, operatorCtx } from '../auth.ts';
@@ -45,6 +46,14 @@ const companyPatchBody = z.object({
   (b) => (b.sol_user === undefined) === (b.sol_pass === undefined),
   { message: 'El usuario y la clave SOL se envían juntos', path: ['sol_pass'] },
 );
+
+const solVerifyBody = z.object({
+  tenant_id: z.string().min(1).max(64).optional(),
+  ruc: z.string().regex(/^\d{11}$/, 'El RUC debe tener 11 dígitos').optional(),
+  sol_user: z.string().min(1).optional(),
+  sol_pass: z.string().min(1).optional(),
+  environment: z.enum(['beta', 'produccion']).optional(),
+});
 
 export async function companyRoutes(app: FastifyInstance): Promise<void> {
   // Administración de empresas: requiere una API key de operador válida.
@@ -183,6 +192,54 @@ export async function companyRoutes(app: FastifyInstance): Promise<void> {
           : undefined,
       });
       return reply.send(toPublic(updated));
+    } catch (err) {
+      return sendError(reply, err);
+    }
+  });
+
+  app.post('/companies/sol/verify', {
+    schema: {
+      tags: ['empresa'],
+      summary: 'Verificar una clave SOL sin emitir',
+      description:
+        'Consulta a SUNAT un ticket inexistente con la clave SOL: no emite ni consume correlativo. ' +
+        'Distingue clave incorrecta (0102-0106), sin permiso de envío (0111) y clave que sirve. ' +
+        'Con `tenant_id` toma de la empresa registrada lo que no se envíe (incluida la clave guardada).',
+      security: seguridad,
+      body: jsonSchema(solVerifyBody),
+      response: { 200: respuesta('Resultado: `estado`, `code`, `mensaje`.'), 400: respuesta('Faltan datos.'), 404: respuesta('Empresa no encontrada.') },
+    },
+  }, async (req, reply) => {
+    try {
+      const body = solVerifyBody.parse(req.body);
+      const { operator } = operatorCtx(req);
+
+      let ruc = body.ruc;
+      let solUser = body.sol_user;
+      let solPass = body.sol_pass;
+      let ambiente = body.environment;
+
+      if (body.tenant_id) {
+        const tenant = await findTenant(body.tenant_id);
+        if (!tenant || tenant.operator_id !== operator.operator_id) {
+          return reply.code(404).send({ code: 404, message: 'Empresa no encontrada' });
+        }
+        ruc ??= tenant.ruc;
+        ambiente ??= tenant.ambiente;
+        // La clave guardada solo vale para el usuario guardado.
+        if (solPass === undefined && (solUser === undefined || solUser === tenant.sol_user)) {
+          solUser = tenant.sol_user;
+          solPass = await loadSolPass(tenant);
+        }
+      }
+
+      if (!ruc || !solUser || !solPass) {
+        return reply.code(400).send({ code: 400, message: 'Faltan el RUC, el usuario o la clave SOL' });
+      }
+
+      const resultado = await verificarSol(ambiente ?? 'beta', { ruc, solUser, solPass });
+      req.log.info({ ruc, ambiente, estado: resultado.estado, code: resultado.code }, 'verificación de clave SOL');
+      return reply.send({ ...resultado, ruc, sol_user: solUser, environment: ambiente ?? 'beta' });
     } catch (err) {
       return sendError(reply, err);
     }

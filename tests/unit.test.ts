@@ -598,3 +598,14 @@ test('idempotencia: un reintento tras EXCEPCION/RECHAZADO vuelve a emitir, no re
   assert.equal(decidirReintento('ACEPTADO_CON_OBSERVACIONES'), 'replay');
   assert.equal(decidirReintento('ANULADO'), 'replay');
 });
+
+test('verificación SOL: distingue clave mala, sin perfil y clave que sirve', async () => {
+  const { interpretarVerificacionSol } = await import('../src/domain/sol-check.ts');
+  assert.equal(interpretarVerificacionSol({ kind: 'sunat', code: '0102', message: 'Usuario o contraseña incorrectos' }).estado, 'credenciales_invalidas');
+  assert.equal(interpretarVerificacionSol({ kind: 'sunat', code: '0104', message: 'La Clave ingresada es incorrecta' }).estado, 'credenciales_invalidas');
+  assert.equal(interpretarVerificacionSol({ kind: 'sunat', code: '0111', message: 'No tiene el perfil para enviar comprobantes electronicos' }).estado, 'sin_perfil');
+  assert.equal(interpretarVerificacionSol({ kind: 'sunat', code: '0127', message: 'El ticket no existe' }).estado, 'ok');
+  assert.equal(interpretarVerificacionSol({ kind: 'respuesta', statusCode: '98' }).estado, 'ok');
+  assert.equal(interpretarVerificacionSol({ kind: 'transporte', message: 'timeout' }).estado, 'sin_respuesta');
+  assert.equal(interpretarVerificacionSol({ kind: 'sunat', code: '0109', message: 'El sistema no esta disponible' }).estado, 'indeterminado');
+});

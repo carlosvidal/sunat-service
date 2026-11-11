@@ -254,3 +254,11 @@ export async function loadSecrets(row: TenantRow): Promise<TenantSecrets> {
     clientSecret: row.client_secret_encrypted ? (await vault.decrypt(row.client_secret_encrypted)).toString('utf8') : undefined,
   };
 }
+
+/**
+ * Solo la clave SOL guardada, sin tocar el certificado. Para verificarla no
+ * hace falta leer el .pfx del storage.
+ */
+export async function loadSolPass(row: TenantRow): Promise<string> {
+  return (await getVault().decrypt(row.sol_pass_encrypted)).toString('utf8');
+}
