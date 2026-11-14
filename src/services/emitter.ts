@@ -22,7 +22,7 @@ import {
   buildPerceptionXml, buildRetentionXml, normalizar,
   type PerceptionDoc, type RetentionDoc,
 } from '../ubl/retention.ts';
-import { SunatError } from '../sunat/errors.ts';
+import { SunatError, SunatTransportError } from '../sunat/errors.ts';
 import { buildDespatchXml, type DespatchDoc } from '../ubl/despatch.ts';
 import { GreRestClient } from '../sunat/gre.ts';
 import { parseCdrZip } from '../sunat/cdr.ts';
@@ -381,6 +381,39 @@ export async function consultarCdr(
     cdrResponse: result.cdr,
     cdrZip: result.cdrZip?.toString('base64'),
   };
+}
+
+/**
+ * Trae de SUNAT la CDR de un comprobante que SUNAT ya tiene registrado (1033)
+ * y la vuelca en el documento. Devuelve `false` si SUNAT no la entrega o la
+ * consulta no responde: el llamante no debe emitir otro, solo esperar.
+ */
+export async function recuperarCdr(
+  tenant: TenantRow,
+  secrets: TenantSecrets,
+  row: repo.DocumentRow,
+): Promise<boolean> {
+  let result;
+  try {
+    result = await soapClient(tenant, secrets).getStatusCdr(row.tipo_comprobante, row.serie, String(Number(row.correlativo)));
+  } catch (err) {
+    if (err instanceof SunatError || err instanceof SunatTransportError) return false;
+    throw err;
+  }
+  if (!result.cdrZip || !result.cdr) return false;
+  const cdrPath = await getStorage().put(
+    artifactKey(tenant.ruc, isoDate(row.fecha_emision), `R-${row.nombre_archivo}`, 'zip'),
+    result.cdrZip,
+    'application/zip',
+  );
+  await repo.actualizarDocumento(row.id, {
+    state: clienteState(result.cdr),
+    code: result.cdr.code,
+    description: result.cdr.description,
+    notes: result.cdr.notes.length ? result.cdr.notes : null,
+    cdrPath,
+  });
+  return true;
 }
 
 /* ------------------------------------------------------------------ *

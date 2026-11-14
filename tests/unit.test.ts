@@ -590,13 +590,24 @@ test('idempotencia: un reintento tras EXCEPCION/RECHAZADO vuelve a emitir, no re
   const { decidirReintento } = await import('../src/domain/idempotency.ts');
   // El caso real: 0111 de SUNAT quedó en EXCEPCION y cada reintento devolvía
   // el mismo error sin volver a SUNAT, aunque el emisor ya lo había corregido.
-  assert.equal(decidirReintento('EXCEPCION'), 'reemitir');
-  assert.equal(decidirReintento('RECHAZADO'), 'reemitir');
+  assert.equal(decidirReintento('EXCEPCION', '0111'), 'reemitir');
+  assert.equal(decidirReintento('EXCEPCION', '0102'), 'reemitir');
+  assert.equal(decidirReintento('RECHAZADO', '2017'), 'reemitir');
   assert.equal(decidirReintento('PENDIENTE'), 'conflicto');
   assert.equal(decidirReintento('EN_COLA_SUNAT'), 'conflicto');
   assert.equal(decidirReintento('ACEPTADO'), 'replay');
   assert.equal(decidirReintento('ACEPTADO_CON_OBSERVACIONES'), 'replay');
   assert.equal(decidirReintento('ANULADO'), 'replay');
+});
+
+test('idempotencia: tras un timeout no se emite otro correlativo (podría duplicar la venta)', async () => {
+  const { decidirReintento } = await import('../src/domain/idempotency.ts');
+  // Sin código de SUNAT no se sabe si lo recibió: mismo documento, mismo número.
+  assert.equal(decidirReintento('EXCEPCION', null), 'reenviar');
+  assert.equal(decidirReintento('EXCEPCION'), 'reenviar');
+  // SUNAT ya lo tiene: se consulta su CDR, nunca se reemite.
+  assert.equal(decidirReintento('EXCEPCION', '1033'), 'consultar');
+  assert.equal(decidirReintento('EXCEPCION', '1032'), 'consultar');
 });
 
 test('verificación SOL: distingue clave mala, sin perfil y clave que sirve', async () => {

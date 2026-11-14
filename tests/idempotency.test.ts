@@ -224,6 +224,43 @@ describe('idempotencia de emisión (integración)', function () {
     assert.equal(await ultimoNumero('B001'), 1);
   });
 
+  test('reenvío tras timeout: un solo reintento toma el documento y conserva su correlativo', async () => {
+    await crearEmpresa();
+    const repo = await import('../src/repositories/documents.ts');
+    const { query } = await import('../src/db/pool.ts');
+
+    const row = await repo.crearConCorrelativo({
+      tenantId: TENANT_ID,
+      tipoComprobante: '03',
+      serie: 'B001',
+      nombreArchivo: (n) => `${RUC}-03-B001-${n}`,
+      fechaEmision: '2026-07-31',
+      moneda: 'PEN',
+      montoTotal: 118,
+      state: 'PENDIENTE',
+      payload: BOLETA,
+      idempotencyKey: 'clave-timeout',
+    });
+    // Timeout contra SUNAT: EXCEPCION sin código.
+    await repo.actualizarDocumento(row.id, { state: 'EXCEPCION', code: null, lastError: 'timeout' });
+
+    const [a, b] = await Promise.all([repo.reclamarParaReenvio(row.id), repo.reclamarParaReenvio(row.id)]);
+    assert.equal([a, b].filter(Boolean).length, 1);
+
+    // Si el reenvío revienta antes de terminar, el siguiente reintento puede tomarlo otra vez.
+    await repo.soltarReenvio(row.id, 'falló la firma');
+    assert.equal(await repo.reclamarParaReenvio(row.id), true);
+
+    // No se consumió otro número ni se soltó la clave.
+    assert.equal(await ultimoNumero('B001'), 1);
+    const { rows } = await query<{ idempotency_key: string }>('SELECT idempotency_key FROM electronic_documents WHERE id = $1', [row.id]);
+    assert.equal(rows[0]!.idempotency_key, 'clave-timeout');
+
+    // Con código de SUNAT (no lo recibió) no se reclama: eso va por reemitir.
+    await repo.actualizarDocumento(row.id, { state: 'EXCEPCION', code: '0111' });
+    assert.equal(await repo.reclamarParaReenvio(row.id), false);
+  });
+
   test('la clave es por empresa: la misma clave en otra empresa no colisiona', async () => {
     await crearEmpresa();
     const { key } = await createOperatorWithKey(ctx.app!, ctx.masterKey, 'op-idem-2');

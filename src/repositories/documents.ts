@@ -213,6 +213,34 @@ export async function liberarIdempotencyKey(id: string): Promise<void> {
   );
 }
 
+/**
+ * Toma un documento EXCEPCION sin código de SUNAT para reenviarlo con su mismo
+ * correlativo. Atómico: si dos reintentos llegan a la vez, solo uno lo obtiene
+ * (el otro ve EN_COLA_SUNAT y recibe 409).
+ */
+export async function reclamarParaReenvio(id: string): Promise<boolean> {
+  const { rowCount } = await query(
+    `UPDATE electronic_documents
+        SET sunat_state = 'EN_COLA_SUNAT', updated_at = NOW()
+      WHERE id = $1 AND sunat_state = 'EXCEPCION' AND sunat_code IS NULL`,
+    [id],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+/**
+ * Devuelve a EXCEPCION un documento reclamado cuyo reenvío falló antes de
+ * terminar, para que el siguiente reintento pueda volver a tomarlo.
+ */
+export async function soltarReenvio(id: string, error: string): Promise<void> {
+  await query(
+    `UPDATE electronic_documents
+        SET sunat_state = 'EXCEPCION', last_error = $2, updated_at = NOW()
+      WHERE id = $1 AND sunat_state = 'EN_COLA_SUNAT'`,
+    [id, error],
+  );
+}
+
 export async function obtenerDocumento(id: string): Promise<DocumentRow | null> {
   const { rows } = await query<DocumentRow>('SELECT * FROM electronic_documents WHERE id = $1', [id]);
   return rows[0] ?? null;

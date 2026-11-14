@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { invoiceSchema, noteSchema } from '../../domain/schemas.ts';
-import { emitirVenta, firmarVenta, prepararVenta, previsualizar } from '../../services/emitter.ts';
+import {
+  emitirVenta, firmarVenta, prepararVenta, previsualizar, recuperarCdr, type EmisionResult,
+} from '../../services/emitter.ts';
 import { renderSalePdf } from '../../pdf/sale-pdf.ts';
 import { consultarCdr } from '../../services/emitter.ts';
 import { getQueue, redisEnabled } from '../../queue/index.ts';
@@ -8,10 +10,10 @@ import { tenantCtx } from '../auth.ts';
 import { sendError } from '../errors.ts';
 import { z } from 'zod';
 import {
-  buscarDocumento, buscarPorIdempotencyKey, liberarIdempotencyKey, siguienteCorrelativo,
-  type DocumentRow,
+  buscarDocumento, buscarPorIdempotencyKey, liberarIdempotencyKey, obtenerDocumento,
+  reclamarParaReenvio, siguienteCorrelativo, soltarReenvio, type DocumentRow,
 } from '../../repositories/documents.ts';
-import { decidirReintento } from '../../domain/idempotency.ts';
+import { decidirReintento, YA_REGISTRADO } from '../../domain/idempotency.ts';
 import { getStorage } from '../../storage/index.ts';
 import { jsonSchema, respuesta } from '../openapi.ts';
 import {
@@ -76,6 +78,31 @@ async function respuestaReplay(row: DocumentRow): Promise<Record<string, unknown
   };
 }
 
+/** Respuesta de `/send` a partir del resultado de una emisión. */
+function respuestaEmision(result: EmisionResult): Record<string, unknown> {
+  return {
+    documentId: result.documentId,
+    serie: result.serie,
+    correlativo: result.correlativo,
+    xml: result.xml,
+    hash: result.hash,
+    state: result.state,
+    sunatResponse: result.cdr
+      ? {
+          success: result.cdr.accepted,
+          cdrResponse: {
+            id: result.cdr.id,
+            code: result.cdr.code,
+            description: result.cdr.description,
+            notes: result.cdr.notes,
+            accepted: result.cdr.accepted,
+          },
+        }
+      : { success: false, error: { code: '0', message: result.error ?? 'Sin respuesta de SUNAT' } },
+    files: result.paths,
+  };
+}
+
 /**
  * Rutas de emisión de Facturas/Boletas (`/invoice/*`) y Notas (`/note/*`).
  * La forma de los payloads sigue el formato de Greenter.
@@ -103,7 +130,10 @@ export function saleRoutes(kind: Kind) {
           'La respuesta incluye el XML firmado y las rutas de los artefactos almacenados (XML, CDR y PDF).\n\n' +
           'Envíe la cabecera `Idempotency-Key` para que un reintento por red inestable no emita un ' +
           'comprobante duplicado: la segunda llamada devuelve el resultado de la primera con la ' +
-          'cabecera `Idempotent-Replay: true`, sin consumir otro correlativo.',
+          'cabecera `Idempotent-Replay: true`, sin consumir otro correlativo. Si la primera terminó en ' +
+          'RECHAZADO o en EXCEPCION con código de SUNAT, el reintento emite de nuevo con otro correlativo; ' +
+          'si terminó en EXCEPCION sin respuesta de SUNAT (timeout), se reenvía el mismo comprobante con ' +
+          'el mismo correlativo, para no duplicar la venta si SUNAT sí lo había recibido.',
         security: seguridad,
         headers: {
           type: 'object',
@@ -136,23 +166,61 @@ export function saleRoutes(kind: Kind) {
 
         if (idempotencyKey) {
           const previo = await buscarPorIdempotencyKey(tenant.tenant_id, idempotencyKey);
-          const decision = previo ? decidirReintento(previo.sunat_state) : null;
+          const decision = previo ? decidirReintento(previo.sunat_state, previo.sunat_code) : null;
+          // Se devuelve la identidad del documento para que el llamante pueda
+          // reconciliar con `GET /status` o `GET /documents/:id` en vez de
+          // reintentar a ciegas.
+          const conflicto = (row: DocumentRow, message: string) => reply.code(409).send({
+            code: 409,
+            message,
+            documentId: row.id,
+            serie: row.serie,
+            correlativo: Number(row.correlativo),
+            state: row.sunat_state,
+            retryable: true,
+          });
+          const replay = async (id: string) => {
+            const row = await obtenerDocumento(id);
+            return reply.header('idempotent-replay', 'true').send(await respuestaReplay(row!));
+          };
+
           if (previo && decision === 'conflicto') {
-            // Se devuelve la identidad del documento para que el llamante pueda
-            // reconciliar con `GET /status` o `GET /documents/:id` en vez de
-            // reintentar a ciegas.
-            return reply.code(409).send({
-              code: 409,
-              message: 'Hay una emisión en curso con esa clave de idempotencia',
-              documentId: previo.id,
-              serie: previo.serie,
-              correlativo: Number(previo.correlativo),
-              state: previo.sunat_state,
-              retryable: true,
-            });
+            return conflicto(previo, 'Hay una emisión en curso con esa clave de idempotencia');
           }
           if (previo && decision === 'replay') {
             return reply.header('idempotent-replay', 'true').send(await respuestaReplay(previo));
+          }
+          if (previo && decision === 'consultar') {
+            // SUNAT ya tiene ese número: se trae su CDR, nunca se emite otro.
+            if (await recuperarCdr(tenant, await secrets(), previo)) return replay(previo.id);
+            return conflicto(previo, 'SUNAT ya registró este comprobante pero no entregó su CDR; consulte GET /status');
+          }
+          if (previo && decision === 'reenviar') {
+            // Ver decidirReintento(): sin respuesta de SUNAT no se sabe si lo
+            // recibió. Se reenvía el mismo documento con su mismo correlativo y
+            // el payload con que se reservó; si SUNAT ya lo tenía, contesta 1033
+            // y se recupera su CDR en vez de duplicar la venta.
+            if (!(await reclamarParaReenvio(previo.id))) {
+              return conflicto(previo, 'Hay una emisión en curso con esa clave de idempotencia');
+            }
+            req.log.info(
+              { documentId: previo.id, serie: previo.serie, correlativo: previo.correlativo },
+              'reintento tras EXCEPCION sin respuesta de SUNAT: se reenvía con el mismo correlativo',
+            );
+            const s = await secrets();
+            let result;
+            try {
+              result = await emitirVenta(tenant, s, schema.parse(previo.payload), { documentId: previo.id });
+            } catch (err) {
+              await soltarReenvio(previo.id, (err as Error).message);
+              throw err;
+            }
+            const despues = await obtenerDocumento(previo.id);
+            if (despues?.sunat_code && YA_REGISTRADO.has(despues.sunat_code)) {
+              if (await recuperarCdr(tenant, s, despues)) return replay(previo.id);
+              return conflicto(despues, 'SUNAT ya registró este comprobante pero no entregó su CDR; consulte GET /status');
+            }
+            return reply.send(respuestaEmision(result));
           }
           if (previo && decision === 'reemitir') {
             // Ver decidirReintento(). Si dos reintentos llegan a la vez, ambos
@@ -168,27 +236,7 @@ export function saleRoutes(kind: Kind) {
 
         const input = schema.parse(req.body);
         const result = await emitirVenta(tenant, await secrets(), input, { idempotencyKey });
-        return reply.send({
-          documentId: result.documentId,
-          serie: result.serie,
-          correlativo: result.correlativo,
-          xml: result.xml,
-          hash: result.hash,
-          state: result.state,
-          sunatResponse: result.cdr
-            ? {
-                success: result.cdr.accepted,
-                cdrResponse: {
-                  id: result.cdr.id,
-                  code: result.cdr.code,
-                  description: result.cdr.description,
-                  notes: result.cdr.notes,
-                  accepted: result.cdr.accepted,
-                },
-              }
-            : { success: false, error: { code: '0', message: result.error ?? 'Sin respuesta de SUNAT' } },
-          files: result.paths,
-        });
+        return reply.send(respuestaEmision(result));
       } catch (err) {
         return sendError(reply, err);
       }
