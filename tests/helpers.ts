@@ -131,6 +131,8 @@ export function cleanTablesBeforeEach(ctx?: IntegrationCtx): void {
   beforeEach(async function () {
     if (ctx && !ctx.disponible) this.skip();
     const { query } = await import('../src/db/pool.ts');
+    await query('DELETE FROM sire_propuesta_items');
+    await query('DELETE FROM sire_solicitudes');
     await query('DELETE FROM electronic_documents');
     await query('DELETE FROM summary_documents');
     await query('DELETE FROM document_series');
